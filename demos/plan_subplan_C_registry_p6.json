@@ -1,0 +1,37 @@
+{
+  "goal": "Sub-plan C-registry phase 6 — refactor 4 files to use Mongo registry + per-student FalkorDB graphs. Phases 1-5 (infra) already done; only the fanout remains.",
+  "phases": [
+    {
+      "name": "refactor_registry_callers",
+      "template": "parallel_fanout",
+      "parameters": {
+        "items": [
+          {"file": "/mnt/projects/dev/pac-student-platform/app/store.py", "role": "registry"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/schema/migrate.py", "role": "migrations"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/sync/worker.py", "role": "sync_loop"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/mining/email_miner.py", "role": "per_student_pattern"}
+        ],
+        "subtemplate": "propose_and_apply",
+        "subparameters_template": {
+          "change_spec": "Refactor {item.file} for the new architecture (role: {item.role}). The registry (student identity + OAuth + sync state) lives in MongoDB. Per-student knowledge (emails, deadlines, etc.) lives in per-student FalkorDB graphs.\n\nNew imports available:\n- `from app.mongo_driver import get_students_collection` — async Motor collection of student docs\n- `from app.neo4j_driver import get_student_graph` — per-student FalkorDB Graph factory (already in use across the codebase)\n\n## Role guidance\n\n- **role=registry** (app/store.py): All functions in this file are REGISTRY operations — they should target MongoDB, not FalkorDB. Refactor:\n  - `upsert_student(email, name, domain, provider, access_token, refresh_token, token_expires_at)` → async: `await get_students_collection().update_one({'email': email}, {'$set': {...all fields...}, '$setOnInsert': {'created_at': datetime.now(timezone.utc)}}, upsert=True)`. Also create/refresh the Student root node in the per-student FalkorDB graph: `get_student_graph(email).query('MERGE (s:Student {email: $email}) ON CREATE SET s.created_at = $now SET s.name = $name', {'email': email, 'name': name, 'now': now.isoformat()})`. Return a dict with same keys as today's return (email, name, id, domain, provider).\n  - `get_student_by_email(email)` → async: `doc = await get_students_collection().find_one({'email': email})`. Return doc (or None). Drop the FalkorDB path entirely.\n  - `update_sync_status(email, status)` → async: `await get_students_collection().update_one({'email': email}, {'$set': {'sync_status': status, 'last_sync_at': datetime.now(timezone.utc)}})`. Drop the FalkorDB path.\n  - `detect_provider_for_domain(domain)` → async: `doc = await get_students_collection().find_one({'domain': domain}); return doc.get('provider') if doc else None`.\n  - Change function signatures to `async def`. Use `await` internally.\n  - Drop the `from app.neo4j_driver import get_student_graph` import IF the file no longer needs it; KEEP it if upsert_student still writes the Student root node (it should).\n\n- **role=migrations** (app/schema/migrate.py): `run_migrations()` currently runs against the global Neo4j driver. New shape: iterate every student from Mongo and run the .cypher migrations against each student's per-student FalkorDB graph. Make the function `async def run_migrations()`. Inside: `students = get_students_collection(); async for doc in students.find({}, {'email': 1}): graph = get_student_graph(doc['email']); for f in migration_files: <load .cypher>; for stmt in statements: try: graph.query(stmt) except Exception as e: logger.warning(...)`. The migrations apply to each per-student graph. If there are 0 students, just log and return. Drop the `from app.neo4j_driver import get_neo4j` import; replace with `from app.neo4j_driver import get_student_graph` and `from app.mongo_driver import get_students_collection`.\n\n- **role=sync_loop** (app/sync/worker.py): The `sync_loop` function currently does `get_student_graph('dummy')` then a `MATCH (s:Student) WHERE s.refresh_token IS NOT NULL` query — this is BROKEN. Refactor to use Mongo: replace that block with `students = get_students_collection(); emails = [doc['email'] async for doc in students.find({'refresh_token': {'$ne': None}}, {'email': 1}).sort('last_sync_at', 1)]`. Keep the surrounding loop semantics (CONCURRENCY, GDS sequential block, sleep) exactly as-is. Update `run_migrations()` call to `await run_migrations()` (it's async now). Add `from app.mongo_driver import get_students_collection` import. Keep `_process_student`, `_process_student_gds`, etc. untouched (they were migrated in C-execute).\n\n- **role=per_student_pattern** (app/mining/email_miner.py): Same migration as the C-execute mechanical files. Replace `from app.neo4j_driver import get_neo4j` with `from app.neo4j_driver import get_student_graph`. Convert every `driver = get_neo4j(); with driver.session() as s: result = s.run(QUERY, params)` block (3 call sites) to `graph = get_student_graph(student_email); result = graph.query(QUERY, params)`. Use `for row in result.result_set` for iteration. KEEP all function signatures, behaviour, logging, error handling. Functions WITHOUT student context are out of scope.\n\n## Hard rules\n- Python comments use `#`. Never `/` or `//`.\n- Do not reformat unrelated code.\n- Preserve all docstrings unless they mention Neo4j (then change to FalkorDB/MongoDB as appropriate).",
+          "target_files": ["{item.file}"],
+          "reference_workspaces": ["sede", "contra"],
+          "reference_question": "FalkorDB query pattern and Motor async Mongo usage",
+          "top_k": 6,
+          "max_tokens": 14000,
+          "verify_timeout": 30,
+          "working_dir": "/mnt/projects/dev/pac-student-platform",
+          "verify_override": {
+            "kind": "shell",
+            "command": "python -m py_compile {item.file} && ! grep -E 'get_neo4j\\(\\)|neo4j_driver\\.session|with get_neo4j|get_student_graph\\(.dummy' {item.file}",
+            "expect": "exit 0"
+          }
+        },
+        "max_workers": 4
+      },
+      "acceptance": [
+        {"kind": "non_empty", "field": "results"}
+      ]
+    }
+  ]
+}

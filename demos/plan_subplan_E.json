@@ -1,0 +1,123 @@
+{
+  "goal": "Sub-plan E — per-student vector indexes in FalkorDB + Mongo registry indexes. Also catches app/graph/builder.py which was missed by C-execute (still on Neo4j) and updates app/graph/queries.py vector-procedure calls to FalkorDB syntax.",
+  "phases": [
+    {
+      "name": "append_initialize_student_graph",
+      "template": "mechanical_text_edit",
+      "parameters": {
+        "target_file": "/mnt/projects/dev/pac-student-platform/app/neo4j_driver.py",
+        "edits": [
+          {
+            "kind": "append",
+            "content": "\n\n# Vector dimension matches the local sentence-transformers model (all-MiniLM-L6-v2)\n# kept in sync with app/graph/embedder.py::VECTOR_DIMENSIONS.\n_VECTOR_DIM = 384\n\n\ndef initialize_student_graph(student_email: str) -> None:\n    \"\"\"Create vector indexes inside this student's FalkorDB graph (idempotent).\n\n    Called at student creation (`upsert_student`) and during run_migrations\n    for every existing student. FalkorDB raises on duplicate index creation,\n    so we swallow that specific error.\n    \"\"\"\n    graph = get_student_graph(student_email)\n    for label in ('EmailThread', 'CalendarEvent'):\n        try:\n            graph.query(\n                f\"CREATE VECTOR INDEX FOR (n:{label}) ON (n.embedding) \"\n                f\"OPTIONS {{dimension: {_VECTOR_DIM}, similarityFunction: 'cosine'}}\"\n            )\n        except Exception as e:\n            # Already-exists is the common case; log everything else for visibility.\n            msg = str(e).lower()\n            if 'already' not in msg and 'exists' not in msg:\n                import logging\n                logging.getLogger(__name__).warning(\n                    f\"vector index create on {label} for {student_email}: {e}\"\n                )\n"
+          }
+        ],
+        "verify": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/neo4j_driver.py && grep -q 'def initialize_student_graph' /mnt/projects/dev/pac-student-platform/app/neo4j_driver.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    },
+    {
+      "name": "append_ensure_mongo_indexes",
+      "template": "mechanical_text_edit",
+      "parameters": {
+        "target_file": "/mnt/projects/dev/pac-student-platform/app/mongo_driver.py",
+        "edits": [
+          {
+            "kind": "append",
+            "content": "\n\nasync def ensure_mongo_indexes() -> None:\n    \"\"\"Create the registry's MongoDB indexes (idempotent). Call once at startup.\"\"\"\n    students = get_students_collection()\n    await students.create_index('email', unique=True)\n    await students.create_index('domain')\n    logger.info('mongo students collection: email (unique) + domain indexes ensured')\n"
+          }
+        ],
+        "verify": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/mongo_driver.py && grep -q 'async def ensure_mongo_indexes' /mnt/projects/dev/pac-student-platform/app/mongo_driver.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    },
+    {
+      "name": "migrate_builder_and_queries",
+      "template": "parallel_fanout",
+      "parameters": {
+        "items": [
+          {"file": "/mnt/projects/dev/pac-student-platform/app/graph/builder.py", "role": "full_refactor"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/graph/queries.py", "role": "vector_syntax"}
+        ],
+        "subtemplate": "propose_and_apply",
+        "subparameters_template": {
+          "change_spec": "Refactor {item.file} (role: {item.role}) for FalkorDB per-student isolation.\n\n## FalkorDB Python API\n```python\nfrom app.neo4j_driver import get_student_graph, initialize_student_graph\ngraph = get_student_graph(student_email)\nresult = graph.query(cypher_string, params_dict)\n# result.result_set : list[list[Any]]\n# result.header     : list of (type, name) tuples; column names at [1]\n```\n\n## Vector search syntax in FalkorDB (DIFFERENT from Neo4j)\n- Index creation: `CREATE VECTOR INDEX FOR (n:Label) ON (n.embedding) OPTIONS {dimension: 384, similarityFunction: 'cosine'}` (already handled by initialize_student_graph; do NOT add CREATE VECTOR INDEX calls in these two files).\n- Querying neighbours: `CALL db.idx.vector.queryNodes('Label', 'embedding', $k, $vector) YIELD node, score`. Note `db.idx` (with the 'idx') vs Neo4j's `db.index`; also the procedure takes the LABEL + property explicitly, NOT a named index. So `CALL db.index.vector.queryNodes('email_embeddings', $limit, $embedding)` becomes `CALL db.idx.vector.queryNodes('EmailThread', 'embedding', $limit, $embedding)`.\n\n## role=full_refactor (builder.py)\nThis file was MISSED by sub-plan C-execute and still uses the Neo4j driver pattern. Migrate it:\n- Replace `from app.neo4j_driver import get_neo4j` with `from app.neo4j_driver import get_student_graph, initialize_student_graph`.\n- Replace the `ensure_vector_indexes()` function entirely — its job is now done by `initialize_student_graph(student_email)`. The function should be removed. Any caller of `ensure_vector_indexes()` should be updated.\n- The `build_graph_from_sync(student_email, university_domain, emails, calendar_events)` function currently does `driver = get_neo4j(); ensure_vector_indexes(); with driver.session() as session: session.run(...)`. Refactor to: `initialize_student_graph(student_email); graph = get_student_graph(student_email); graph.query(...)`. Each subsequent `session.run(QUERY, params)` becomes `graph.query(QUERY, params)`. KEEP `_process_email(session, ...)` and `_process_calendar_event(session, ...)` signatures the same but change `session` parameter type — they receive the FalkorDB `graph` object now. Inside them, `session.run(Q, p)` becomes `graph.query(Q, p)`. Iteration patterns unchanged (the queries don't iterate results).\n- Keep helpers `_extract_time`, `_extract_location`, `_extract_email_subject`, `_extract_email_from`, `_extract_email_date` unchanged.\n- Keep all logging and docstrings (just s/Neo4j/FalkorDB/ where mentioned).\n\n## role=vector_syntax (queries.py)\nUpdate ONLY the vector procedure calls. The file was migrated in C-execute (it uses `get_student_graph(email)`) but the Cypher inside still uses Neo4j's `CALL db.index.vector.queryNodes('email_embeddings', ...)` — which doesn't exist in FalkorDB.\n- Replace `CALL db.index.vector.queryNodes('email_embeddings', $limit, $embedding)` with `CALL db.idx.vector.queryNodes('EmailThread', 'embedding', $limit, $embedding)`.\n- Replace `CALL db.index.vector.queryNodes('email_embeddings', $limit + 1, et.embedding)` with `CALL db.idx.vector.queryNodes('EmailThread', 'embedding', $limit + 1, et.embedding)`.\n- The `WHERE node.student_email = $email` clauses are now redundant (per-student DB) but keep them for safety — removing them is a future cleanup.\n- Do NOT touch any other queries in this file.\n\n## Hard rules\n- Python comments use `#`.\n- Preserve all function signatures except `ensure_vector_indexes` (gets removed in builder.py).\n- Do not reformat unrelated code.\n- Keep all logging, error handling, type hints.",
+          "target_files": ["{item.file}"],
+          "reference_workspaces": ["sede", "contra"],
+          "reference_question": "FalkorDB vector index syntax and CALL db.idx.vector.queryNodes",
+          "top_k": 6,
+          "max_tokens": 14000,
+          "verify_timeout": 30,
+          "working_dir": "/mnt/projects/dev/pac-student-platform",
+          "verify_override": {
+            "kind": "shell",
+            "command": "python -m py_compile {item.file} && ! grep -E 'get_neo4j\\(\\)|neo4j_driver\\.session|db\\.index\\.vector' {item.file}",
+            "expect": "exit 0"
+          }
+        },
+        "max_workers": 4
+      },
+      "acceptance": [
+        {"kind": "non_empty", "field": "results"}
+      ]
+    },
+    {
+      "name": "wire_initialize_into_upsert_student",
+      "template": "mechanical_text_edit",
+      "parameters": {
+        "target_file": "/mnt/projects/dev/pac-student-platform/app/store.py",
+        "edits": [
+          {
+            "kind": "replace",
+            "find": "from app.neo4j_driver import get_student_graph",
+            "replace": "from app.neo4j_driver import get_student_graph, initialize_student_graph"
+          },
+          {
+            "kind": "insert_after",
+            "anchor": "    graph = get_student_graph(email)",
+            "content": "\n    # Idempotent per-student graph init (vector indexes).\n    initialize_student_graph(email)"
+          }
+        ],
+        "verify": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/store.py && grep -q 'initialize_student_graph(email)' /mnt/projects/dev/pac-student-platform/app/store.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    },
+    {
+      "name": "wire_initialize_into_migrations",
+      "template": "mechanical_text_edit",
+      "parameters": {
+        "target_file": "/mnt/projects/dev/pac-student-platform/app/schema/migrate.py",
+        "edits": [
+          {
+            "kind": "replace",
+            "find": "from app.neo4j_driver import get_student_graph",
+            "replace": "from app.neo4j_driver import get_student_graph, initialize_student_graph"
+          },
+          {
+            "kind": "insert_after",
+            "anchor": "graph = get_student_graph(doc['email'])",
+            "content": "\n        initialize_student_graph(doc['email'])"
+          }
+        ],
+        "verify": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/schema/migrate.py && grep -q 'initialize_student_graph' /mnt/projects/dev/pac-student-platform/app/schema/migrate.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    }
+  ]
+}

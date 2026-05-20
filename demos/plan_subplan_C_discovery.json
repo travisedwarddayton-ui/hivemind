@@ -1,0 +1,33 @@
+{
+  "goal": "Sub-plan C discovery — fan-out analyze_file across 8 Python files that touch Neo4j in pac-student-platform. For each, enumerate Neo4j call sites, student-context availability, Cypher complexity, and recommended refactor approach. parallel_fanout's first real-scale exercise.",
+  "phases": [
+    {
+      "name": "per_file_neo4j_audit",
+      "template": "parallel_fanout",
+      "parameters": {
+        "items": [
+          {"file": "/mnt/projects/dev/pac-student-platform/app/graph/queries.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/store.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/schema/enforcer.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/sync/study_scheduler.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/sync/material_extractor.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/mining/briefing.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/mining/alert_engine.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/sync/worker.py"}
+        ],
+        "subtemplate": "analyze_file",
+        "subparameters_template": {
+          "file": "{item.file}",
+          "question": "Audit this Python file for Neo4j → FalkorDB migration. Produce ONLY valid JSON matching this schema:\n\n{\n  \"file\": \"<the path>\",\n  \"neo4j_call_sites\": [{\"line\": <int>, \"function\": \"<name or 'module-level'>\", \"pattern\": \"<short snippet>\"}],\n  \"functions_with_student_context\": [{\"name\": \"<func>\", \"args\": [\"<arg names>\"]}],\n  \"functions_without_student_context\": [{\"name\": \"<func>\", \"args\": [\"<args>\"]}],\n  \"neo4j_specific_features\": [\"<e.g. apoc.merge.node, datetime(), composite indexes>\"],\n  \"cypher_query_count\": <int>,\n  \"estimated_complexity\": \"low|medium|high\",\n  \"recommended_approach\": \"mechanical|qwen_rewrite|manual\",\n  \"notes\": \"<one or two sentences on what the file actually does>\"\n}\n\nA 'mechanical' approach means the file can be transformed via deterministic find-and-replace edits (e.g. `with neo4j_driver.session() as session: session.run(q, p)` → `get_student_graph(student_id).query(q, p)`). A 'qwen_rewrite' approach means the file needs an LLM rewrite because of structural changes (new signatures, query restructuring). A 'manual' approach means a human/architect should handle it (deep schema-level changes, GDS algorithms, etc).",
+          "max_chars": 30000,
+          "max_tokens": 1500,
+          "response_format": {"type": "json_object"}
+        },
+        "max_workers": 4
+      },
+      "acceptance": [
+        {"kind": "non_empty", "field": "results"}
+      ]
+    }
+  ]
+}

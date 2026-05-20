@@ -1,0 +1,33 @@
+{
+  "goal": "Sub-plan B follow-up: surgically wire graphQueryTool + graphSemanticSearchTool into agents/src/orchestrator.ts. Deterministic — no LLM, no full-file rewrite (Qwen kept mangling comment-heavy files).",
+  "phases": [
+    {
+      "name": "orchestrator_add_graph_tools",
+      "template": "mechanical_text_edit",
+      "parameters": {
+        "target_file": "/mnt/projects/dev/pac-student-platform/agents/src/orchestrator.ts",
+        "edits": [
+          {
+            "kind": "replace",
+            "find": "import { neo4jQueryTool, neo4jSemanticSearchTool } from './tools/neo4j.js'",
+            "replace": "import { neo4jQueryTool, neo4jSemanticSearchTool, graphQueryTool, graphSemanticSearchTool } from './tools/neo4j.js'"
+          },
+          {
+            "kind": "insert_after",
+            "anchor": "toolRegistry.register(neo4jSemanticSearchTool)",
+            "content": "\ntoolRegistry.register(graphQueryTool)\ntoolRegistry.register(graphSemanticSearchTool)"
+          }
+        ],
+        "verify": {
+          "kind": "tsc",
+          "command": "cd /mnt/projects/dev/pac-student-platform/agents && npx tsc --noEmit -p tsconfig.json",
+          "expect": "exit 0"
+        },
+        "verify_timeout": 120
+      },
+      "acceptance": [
+        {"kind": "verify_passed"}
+      ]
+    }
+  ]
+}

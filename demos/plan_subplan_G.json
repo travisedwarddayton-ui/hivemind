@@ -1,0 +1,24 @@
+{
+  "goal": "Sub-plan G — write a one-shot Python script that migrates data from legacy Neo4j to Mongo + per-student FalkorDB. Authored + py_compile-verified; operator runs it once at cutover.",
+  "phases": [
+    {
+      "name": "write_data_migration_script",
+      "template": "propose_and_apply",
+      "parameters": {
+        "change_spec": "Create the file /mnt/projects/dev/pac-student-platform/app/scripts/migrate_neo4j_to_falkordb.py — a standalone script copying data from the existing Neo4j instance to the new architecture (Mongo registry + per-student FalkorDB graphs). Idempotent.\n\n## Behaviour\n1. Connect to source Neo4j via `from neo4j import GraphDatabase` and `app.config.settings` (neo4j_uri, neo4j_user, neo4j_password).\n2. For each Student in Neo4j:\n   a. Extract registry fields (email, name, domain via -[:ATTENDS]->University, provider, access_token, refresh_token, token_expires_at, last_sync_at, sync_status, created_at).\n   b. Upsert to `get_students_collection().update_one({'email': ...}, {'$set': fields, '$setOnInsert': {'created_at': ...}}, upsert=True)`.\n   c. Call `initialize_student_graph(email)` for indexes.\n   d. Traverse 2 hops from the Student node using known relationships (HAS_EMAIL, HAS_EVENT, HAS_CONTACT, HAS_DEADLINE, HAS_ACTION, HAS_FINANCIAL, HAS_GRADE, ATTENDS, SENT, MENTIONS, ENROLLED_IN, HAS_ASSIGNMENT, HAS_EXAM). For each node, MERGE into the per-student FalkorDB graph by a stable property key (use the elementId from Neo4j as 'src_id'). Then MERGE all relationships among those nodes.\n3. Print per-student progress; final summary: students_migrated, nodes_copied, edges_copied, skipped.\n\n## Implementation guidance\n- async (Motor): `asyncio.run(main())`.\n- argparse flags: `--dry-run`, `--limit N`, `--student-email EMAIL`.\n- Wrap per-student logic in try/except; one student's failure must not abort the run.\n- All logging via `logging.getLogger(__name__)`.\n- Keep file under ~200 lines.\n- Don't run module-level driver init.\n\n## Hard rules\n- Python comments use `#`.",
+        "target_files": ["/mnt/projects/dev/pac-student-platform/app/scripts/migrate_neo4j_to_falkordb.py"],
+        "reference_workspaces": [],
+        "top_k": 0,
+        "max_tokens": 8000,
+        "verify_timeout": 30,
+        "working_dir": "/mnt/projects/dev/pac-student-platform",
+        "verify_override": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/scripts/migrate_neo4j_to_falkordb.py && grep -q 'asyncio.run' /mnt/projects/dev/pac-student-platform/app/scripts/migrate_neo4j_to_falkordb.py && grep -q 'get_students_collection' /mnt/projects/dev/pac-student-platform/app/scripts/migrate_neo4j_to_falkordb.py && grep -q 'initialize_student_graph' /mnt/projects/dev/pac-student-platform/app/scripts/migrate_neo4j_to_falkordb.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "goal": "Sub-plan H-safe phase 2 retry — add FALKOR_*/MONGO_* env vars to web/worker/agents docker-compose services. Verify with a single-line Python check.",
+  "phases": [
+    {
+      "name": "add_falkor_mongo_env_to_compose_services",
+      "template": "propose_and_apply",
+      "parameters": {
+        "change_spec": "Edit /mnt/projects/dev/pac-student-platform/docker-compose.yml. For every service that currently has `NEO4J_URI:` in its `environment:` block (typically `web`, `worker`, `agents`), ADD these new env vars alongside (do not replace any existing line):\n  FALKOR_HOST: falkordb\n  FALKOR_PORT: \"6379\"\n  FALKOR_PASSWORD: \"\"\n  FALKOR_DB_PREFIX: student_\n  MONGO_URI: mongodb://mongodb:27017\n  MONGO_DB: dio\n  MONGO_STUDENTS_COLLECTION: students\n\nFor every service whose `depends_on:` already contains `neo4j`, also add `falkordb: {condition: service_healthy}` and `mongodb: {condition: service_healthy}`. Keep existing depends_on entries.\n\nDo NOT remove NEO4J_* env vars or neo4j depends_on entries. Do NOT remove or modify any other service config. Preserve YAML formatting exactly.",
+        "target_files": ["/mnt/projects/dev/pac-student-platform/docker-compose.yml"],
+        "reference_workspaces": [],
+        "top_k": 0,
+        "max_tokens": 8000,
+        "verify_timeout": 30,
+        "working_dir": "/mnt/projects/dev/pac-student-platform",
+        "verify_override": {
+          "kind": "shell",
+          "command": "/mnt/projects/dev/hivemind/.venv/bin/python /mnt/projects/dev/hivemind/scripts/verify_compose_envs.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    }
+  ]
+}

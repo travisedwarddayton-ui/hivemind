@@ -1,0 +1,30 @@
+{
+  "goal": "Sub-plan E final phase — wire initialize_student_graph into migrate.py.",
+  "phases": [
+    {
+      "name": "wire_initialize_into_migrations",
+      "template": "mechanical_text_edit",
+      "parameters": {
+        "target_file": "/mnt/projects/dev/pac-student-platform/app/schema/migrate.py",
+        "edits": [
+          {
+            "kind": "replace",
+            "find": "from app.neo4j_driver import get_student_graph",
+            "replace": "from app.neo4j_driver import get_student_graph, initialize_student_graph"
+          },
+          {
+            "kind": "insert_after",
+            "anchor": "        graph = get_student_graph(email)",
+            "content": "\n        initialize_student_graph(email)"
+          }
+        ],
+        "verify": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/schema/migrate.py && grep -q 'initialize_student_graph(email)' /mnt/projects/dev/pac-student-platform/app/schema/migrate.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    }
+  ]
+}

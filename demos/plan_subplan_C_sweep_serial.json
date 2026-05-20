@@ -1,0 +1,62 @@
+{
+  "goal": "Sub-plan C-sweep-serial — retry the 3 mid-size files (alerts, coach, grade_sync) one at a time sequentially, each with full context. lms.py handled separately due to size.",
+  "phases": [
+    {
+      "name": "alerts_py",
+      "template": "propose_and_apply",
+      "parameters": {
+        "change_spec": "Migrate /mnt/projects/dev/pac-student-platform/app/api/alerts.py from Neo4j to FalkorDB per-student graph. Replace `from app.neo4j_driver import get_neo4j` with `from app.neo4j_driver import get_student_graph`. For every block `driver = get_neo4j(); with driver.session() as session: <body>` where student_email (or student_id, or email from a Depends() injection) is in scope, rewrite to `graph = get_student_graph(student_email); <body with session.run replaced by graph.query and kwargs replaced by single dict params>`. Use `result.result_set` iteration with `result.header` for named lookups: `rows = [dict(zip([h[1] for h in result.header], r)) for r in result.result_set]`. Keep ALL function signatures, behavior, logging, error handling. Python comments use #. Do not modify functions without student context.",
+        "target_files": ["/mnt/projects/dev/pac-student-platform/app/api/alerts.py"],
+        "reference_workspaces": [],
+        "top_k": 0,
+        "max_tokens": 20000,
+        "verify_timeout": 30,
+        "working_dir": "/mnt/projects/dev/pac-student-platform",
+        "verify_override": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/api/alerts.py && ! grep -E 'get_neo4j\\(\\)|neo4j_driver\\.session|with get_neo4j' /mnt/projects/dev/pac-student-platform/app/api/alerts.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    },
+    {
+      "name": "coach_py",
+      "template": "propose_and_apply",
+      "parameters": {
+        "change_spec": "Migrate /mnt/projects/dev/pac-student-platform/app/api/coach.py from Neo4j to FalkorDB per-student graph. Same pattern as alerts.py. Replace `from app.neo4j_driver import get_neo4j` with `from app.neo4j_driver import get_student_graph`. For every `driver = get_neo4j(); with driver.session() as session: <body>` block where student_email is in scope, rewrite as `graph = get_student_graph(student_email); <body with session.run() -> graph.query() and kwargs -> single dict param>`. Use `result.result_set` for iteration; build `rows = [dict(zip([h[1] for h in result.header], r)) for r in result.result_set]` when dict access is needed. Keep all function signatures, behavior, logging, error handling. Python comments use #.",
+        "target_files": ["/mnt/projects/dev/pac-student-platform/app/api/coach.py"],
+        "reference_workspaces": [],
+        "top_k": 0,
+        "max_tokens": 20000,
+        "verify_timeout": 30,
+        "working_dir": "/mnt/projects/dev/pac-student-platform",
+        "verify_override": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/api/coach.py && ! grep -E 'get_neo4j\\(\\)|neo4j_driver\\.session|with get_neo4j' /mnt/projects/dev/pac-student-platform/app/api/coach.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    },
+    {
+      "name": "grade_sync_py",
+      "template": "propose_and_apply",
+      "parameters": {
+        "change_spec": "Migrate /mnt/projects/dev/pac-student-platform/app/sync/grade_sync.py from Neo4j to FalkorDB per-student graph. Same pattern. Replace `from app.neo4j_driver import get_neo4j` with `from app.neo4j_driver import get_student_graph`. For every `driver = get_neo4j(); with driver.session() as session: <body>` block where student_email is in scope, rewrite as `graph = get_student_graph(student_email); <body with session.run() -> graph.query() and kwargs -> single dict param>`. Use `result.result_set` for iteration. Keep all signatures and behavior. Python comments use #.",
+        "target_files": ["/mnt/projects/dev/pac-student-platform/app/sync/grade_sync.py"],
+        "reference_workspaces": [],
+        "top_k": 0,
+        "max_tokens": 16000,
+        "verify_timeout": 30,
+        "working_dir": "/mnt/projects/dev/pac-student-platform",
+        "verify_override": {
+          "kind": "shell",
+          "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/sync/grade_sync.py && ! grep -E 'get_neo4j\\(\\)|neo4j_driver\\.session|with get_neo4j' /mnt/projects/dev/pac-student-platform/app/sync/grade_sync.py",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    }
+  ]
+}

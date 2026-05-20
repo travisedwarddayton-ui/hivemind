@@ -1,0 +1,56 @@
+{
+  "goal": "Sub-plan C-sweep — catch the 18+ files the discovery missed. Same change_spec as C-execute: replace get_neo4j+session pattern with get_student_graph+query. Run all files in parallel_fanout.",
+  "phases": [
+    {
+      "name": "per_file_refactor_sweep",
+      "template": "parallel_fanout",
+      "parameters": {
+        "items": [
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/profile.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/portfolio.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/calendar.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/agency.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/portal.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/alerts.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/charts.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/skills.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/gmail_actions.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/dio.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/emails.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/brightspace.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/coach.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/lms.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/syllabus.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/syllabus/nyu_catalog.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/syllabus/pdf_parser.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/syllabus/dag_builder.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/planner/engine.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/mining/backfill_gmail_ids.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/sync/grade_sync.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/mining/golden_record.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/mining/detectors.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/mining/agent_bus.py"}
+        ],
+        "subtemplate": "propose_and_apply",
+        "subparameters_template": {
+          "change_spec": "Migrate {item.file} from Neo4j driver to FalkorDB per-student graph isolation. Same pattern applied across the rest of the codebase.\n\n## Imports\n- Replace `from app.neo4j_driver import get_neo4j` with `from app.neo4j_driver import get_student_graph`.\n- DO NOT add other new imports.\n\n## FalkorDB Python API\n```python\nfrom app.neo4j_driver import get_student_graph\ngraph = get_student_graph(student_email)\nresult = graph.query(cypher_string, params_dict)\n# result.result_set : list[list[Any]]   (rows of column values)\n# result.header     : list of (type, name) tuples; column names at [1]\n```\n\n## Transformations\nReplace blocks like:\n```python\ndriver = get_neo4j()\nwith driver.session() as session:\n    result = session.run(QUERY, {'email': student_email, ...})\n    for record in result:\n        name = record['name']\n```\nwith:\n```python\ngraph = get_student_graph(student_email)\nresult = graph.query(QUERY, {'email': student_email, ...})\nfor row in result.result_set:\n    name = row[0]\n```\n\nIf the function is FastAPI/route-shaped and receives `student_email` from a dependency (e.g. `student_email: str = Depends(get_current_student_email)`), use that. If the function does NOT have student context in scope, do NOT migrate that function — leave it for a later sub-plan.\n\n## Hard rules\n- Keep every function signature unchanged.\n- Python comments use `#`. Never `/` or `//`.\n- Do NOT modify functions without student context.\n- Do NOT reformat unrelated whitespace.\n- Preserve all logging, type hints, error handling.\n- Keep Cypher query strings identical (FalkorDB speaks Cypher).",
+          "target_files": ["{item.file}"],
+          "reference_workspaces": [],
+          "top_k": 0,
+          "max_tokens": 14000,
+          "verify_timeout": 30,
+          "working_dir": "/mnt/projects/dev/pac-student-platform",
+          "verify_override": {
+            "kind": "shell",
+            "command": "python -m py_compile {item.file} && ! grep -E 'get_neo4j\\(\\)|neo4j_driver\\.session|with get_neo4j' {item.file}",
+            "expect": "exit 0"
+          }
+        },
+        "max_workers": 4
+      },
+      "acceptance": [
+        {"kind": "non_empty", "field": "results"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "goal": "Sub-plan C-sweep retry — catch the 9 files that failed the first sweep or were missed. Run with smaller concurrency (max_workers=2) to give Qwen full context budget on large files. pdf_parser.py is excluded because write_syllabus_to_neo4j lacks student context (architectural issue; track separately).",
+  "phases": [
+    {
+      "name": "retry_failed_files",
+      "template": "parallel_fanout",
+      "parameters": {
+        "items": [
+          {"file": "/mnt/projects/dev/pac-student-platform/app/main.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/auth/router.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/coach.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/alerts.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/emails.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/api/lms.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/mining/golden_record.py"},
+          {"file": "/mnt/projects/dev/pac-student-platform/app/sync/grade_sync.py"}
+        ],
+        "subtemplate": "propose_and_apply",
+        "subparameters_template": {
+          "change_spec": "Migrate {item.file} from Neo4j driver to FalkorDB per-student graph isolation. Universal pattern.\n\n## Imports\nReplace `from app.neo4j_driver import get_neo4j` (or any neo4j-driver import) with `from app.neo4j_driver import get_student_graph`. Only this import changes. Do not add other imports.\n\n## FalkorDB Python API\n```python\nfrom app.neo4j_driver import get_student_graph\ngraph = get_student_graph(student_email)\nresult = graph.query(cypher_string, params_dict)\n# result.result_set : list[list[Any]]\n# result.header     : list of (type, name) tuples; column names at [1]\n```\n\n## Transformations\nFor every function where `student_email` (or `student_id` or `email`) is in scope as a parameter or local, replace:\n```python\ndriver = get_neo4j()\nwith driver.session() as session:\n    result = session.run(QUERY, params)\n    ...records.iteration...\n```\nwith:\n```python\ngraph = get_student_graph(student_email)\nresult = graph.query(QUERY, params)\nfor row in result.result_set:\n    ...\n```\n\nIf a function ALREADY uses `get_student_graph(...)` but ALSO still has a legacy block elsewhere, migrate that block too.\n\n## Special cases\n- If a function lacks any student-email-like parameter in scope: DO NOT migrate. Leave it as-is. Note in returned `notes` that it needs caller-side student-context threading.\n- For FastAPI route handlers: `student_email` may come from a Depends() injection — use it.\n- For `app/main.py`: the `run_migrations()` call at startup should become `await run_migrations()` (it's now async). If there's a `lifespan` async context manager around app startup, that's fine to use.\n- For `app/auth/router.py`: the OAuth callback creates a new student. That writes to Mongo registry via `upsert_student(...)` (already async). Drop any direct FalkorDB student-creation; let upsert_student handle the per-student-graph init via initialize_student_graph(email) which it already does.\n- For `app/api/lms.py` (the biggest file at ~1186 lines): focus only on the 12 legacy call-sites; do NOT rewrite the whole file. Make the smallest possible edits.\n\n## Hard rules\n- Keep every function signature unchanged unless explicitly noted above.\n- Python comments use `#`. Never `/` or `//`.\n- Preserve all docstrings, logging, error handling, type hints.\n- Keep Cypher query strings identical (FalkorDB speaks Cypher; APOC and db.index.vector calls already handled in earlier sub-plans).",
+          "target_files": ["{item.file}"],
+          "reference_workspaces": [],
+          "top_k": 0,
+          "max_tokens": 20000,
+          "verify_timeout": 30,
+          "working_dir": "/mnt/projects/dev/pac-student-platform",
+          "verify_override": {
+            "kind": "shell",
+            "command": "python -m py_compile {item.file} && ! grep -E 'get_neo4j\\(\\)|neo4j_driver\\.session|with get_neo4j' {item.file}",
+            "expect": "exit 0"
+          }
+        },
+        "max_workers": 2
+      },
+      "acceptance": [
+        {"kind": "non_empty", "field": "results"}
+      ]
+    }
+  ]
+}

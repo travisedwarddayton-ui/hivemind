@@ -1,0 +1,37 @@
+{
+  "goal": "Discovery for the Neo4j → FalkorDB migration in pac-student-platform: enumerate the current Neo4j surface, and identify reusable FalkorDB patterns from sister projects.",
+  "phases": [
+    {
+      "name": "discover_neo4j_in_pac",
+      "template": "retrieve_then_answer",
+      "parameters": {
+        "question": "List EVERY place in this codebase that touches Neo4j. Be exhaustive and concrete. For each, give the file path and a one-line description. Group your answer under these headings:\n\n1. Driver / connection setup (where is the Neo4j driver imported and instantiated? what env vars? what URI scheme?)\n2. Tool layer exposed to agents (functions like neo4j_query, neo4j_semantic_search — file paths and signatures)\n3. Cypher queries (where they live — in code, in template strings, in dedicated query files? cite the most representative)\n4. Schema / node labels / relationship types used (Student, EmailThread, Deadline, ActionItem, …)\n5. Vector index usage (which Neo4j vector indexes are created, on which node labels + properties, with what dimensions?)\n6. Mining / sync flows that write to Neo4j\n7. Tests that hit Neo4j (real or mocked?)\n8. Docker / config (docker-compose Neo4j service, ports, env)\n\nUse [n] citations against the chunks I'll provide. If a category has no instances in the chunks, say so explicitly.",
+        "top_k": 30,
+        "tables": ["project_files"],
+        "workspaces": ["pac-student-platform"],
+        "max_tokens": 1800
+      },
+      "acceptance": [
+        {"kind": "non_empty", "field": "answer"},
+        {"kind": "min_length", "field": "answer", "n": 800},
+        {"kind": "min_citations", "n": 6}
+      ]
+    },
+    {
+      "name": "discover_falkordb_patterns",
+      "template": "retrieve_then_answer",
+      "parameters": {
+        "question": "How do the sede, dgt, and contra projects use FalkorDB? Give a reusable pattern guide we can crib for a Neo4j → FalkorDB migration. Cover:\n\n1. Driver / client library used (Python? Node? both?) — package names, imports, version pins if visible\n2. Connection management — how is the FalkorDB Redis URL configured? Single connection, pool, or per-request?\n3. Per-namespace / per-database isolation — do they put each tenant in its own FalkorDB database (graph name)? How is the graph name chosen, and how do queries route to the right graph?\n4. Vector indexes — does FalkorDB support them in these codebases? If so, syntax + the embedding model + dim. If not, how is semantic search done?\n5. Cypher dialect surprises — any Neo4j-only features they had to work around (apoc.*, db.*, parameter syntax, datetime handling)?\n6. Migration code, if any (Neo4j → FalkorDB scripts they wrote)\n7. Tool layer pattern — function naming (graph_query? falkor_search?), how it's exposed to agents\n\nProvide file paths and citations. Compare the three projects: which one has the cleanest pattern to copy?",
+        "top_k": 30,
+        "tables": ["project_files"],
+        "workspaces": ["sede", "dgt", "contra"],
+        "max_tokens": 1800
+      },
+      "acceptance": [
+        {"kind": "non_empty", "field": "answer"},
+        {"kind": "min_length", "field": "answer", "n": 800},
+        {"kind": "min_citations", "n": 6}
+      ]
+    }
+  ]
+}

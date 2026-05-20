@@ -1,0 +1,52 @@
+{
+  "goal": "Sub-plan B: migrate the TS agent tool layer to FalkorDB. Add the npm dep, rewrite agents/src/tools/neo4j.ts to use FalkorDB with per-student graph isolation, rename exported tools (neo4j_query → graph_query, neo4j_semantic_search → graph_semantic_search), add student_email to the query tool inputSchema, update orchestrator.ts imports, add falkor_* env reads to config.ts. Keep filename neo4j.ts (file rename is sub-plan C). Keep neo4j-driver in deps (removal is the final cleanup sub-plan). Verify with `tsc --noEmit` across the whole agents/ project.",
+  "phases": [
+    {
+      "name": "add_falkordb_npm_dep",
+      "template": "propose_and_apply",
+      "parameters": {
+        "change_spec": "Edit /mnt/projects/dev/pac-student-platform/agents/package.json. Add `\"falkordb\": \"^6.0.0\"` to the `dependencies` object (alphabetised). Do NOT remove `neo4j-driver` — both coexist during the migration. Preserve every other field exactly as-is. The verify command will run `npm install` after, so any version range that resolves will work.",
+        "target_files": ["/mnt/projects/dev/pac-student-platform/agents/package.json"],
+        "reference_workspaces": [],
+        "top_k": 0,
+        "max_tokens": 2000,
+        "verify_timeout": 120,
+        "working_dir": "/mnt/projects/dev/pac-student-platform/agents",
+        "verify_override": {
+          "kind": "shell",
+          "command": "cd /mnt/projects/dev/pac-student-platform/agents && npm install --no-audit --no-fund --silent && test -d node_modules/falkordb && grep -q '\"falkordb\"' package.json",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [
+        {"kind": "verify_passed"}
+      ]
+    },
+    {
+      "name": "rewrite_ts_tool_layer",
+      "template": "propose_and_apply",
+      "parameters": {
+        "change_spec": "Atomic refactor of three TS files in pac-student-platform/agents to ADD FalkorDB support alongside the existing Neo4j layer. CRITICAL: the existing neo4j-driver code MUST keep working unchanged — 10 other files (context.ts, server.ts, brightspace-store.ts, calendar-add.ts, calendar-enrich.ts, email-actions.ts, lms-api.ts, mongo.ts, session.ts, memory/mongo-store.ts) all import `getNeo4jDriver` and call neo4j methods on the returned Driver. Those callers will be migrated in sub-plan C. Right now we ADD the new FalkorDB layer without removing anything.\n\n=== FILE 1: /mnt/projects/dev/pac-student-platform/agents/src/config.ts ===\n\nADD these fields to the exported `config` object (keep ALL existing fields untouched, including neo4jUri/User/Password):\n  falkorHost: process.env.FALKOR_HOST || 'falkordb',\n  falkorPort: parseInt(process.env.FALKOR_PORT || '6379', 10),\n  falkorPassword: process.env.FALKOR_PASSWORD || '',\n  falkorDbPrefix: process.env.FALKOR_DB_PREFIX || 'student_',\n\n=== FILE 2: /mnt/projects/dev/pac-student-platform/agents/src/tools/neo4j.ts ===\n\nThe file currently exports: `getNeo4jDriver(): Driver`, `closeNeo4j(): Promise<void>`, `neo4jQueryTool`, `neo4jSemanticSearchTool`. **PRESERVE ALL FOUR existing exports with their exact signatures.** `getNeo4jDriver` must still return a working `neo4j-driver` Driver instance — do NOT delete or alias it. `closeNeo4j` must still close the Driver. `neo4jQueryTool` and `neo4jSemanticSearchTool` must still work via Neo4j (we'll alias them in sub-plan C; for now they stay as-is).\n\nADDITIVELY, also do the following inside the same file:\n\n1. Add a new import line: `import { FalkorDB, Graph } from 'falkordb'`. Keep the `import neo4j, { Driver } from 'neo4j-driver'` line as it is — both drivers coexist.\n2. Add a module-level singleton: `let falkorClient: FalkorDB | null = null` and an exported `async function getFalkorClient(): Promise<FalkorDB>` that constructs once with `await FalkorDB.connect({ socket: { host: config.falkorHost, port: config.falkorPort }, password: config.falkorPassword || undefined })`.\n3. Add helper `function sanitiseStudentId(id: string): string` — strips to `[A-Za-z0-9_]`, replaces others with `_`, throws Error('empty studentId after sanitisation') if empty.\n4. Add `export async function getStudentGraph(studentId: string): Promise<Graph>` — returns `(await getFalkorClient()).selectGraph(config.falkorDbPrefix + sanitiseStudentId(studentId))`.\n5. Add `export async function closeFalkor(): Promise<void>` — closes the FalkorDB client and nulls the singleton (only the FalkorDB client; do NOT touch the Neo4j driver here).\n6. Add NEW exports `graphQueryTool` and `graphSemanticSearchTool`:\n   - `graphQueryTool` = `defineTool({ name: 'graph_query', description: '...same idea but per-student graph via student_email...', inputSchema: z.object({ student_email: z.string().describe('Student email — routes to this student's FalkorDB graph'), cypher: z.string(), params: z.record(z.unknown()).optional() }), execute: async ({ student_email, cypher, params }) => { ...read-only guard same as existing... const graph = await getStudentGraph(student_email); const result = await graph.query(cypher, { params: (params ?? {}) as Record<string, any> }); const records = (result.data ?? []).map((r: unknown) => r); return { data: JSON.stringify(records, null, 2) }; } })`\n   - **The `as Record<string, any>` cast on params is required** to bridge zod's `z.record(z.unknown())` to FalkorDB's stricter QueryParams type.\n   - **The `(r: unknown) => r` map callback explicit-types the parameter** to avoid TS7006.\n   - `graphSemanticSearchTool` = `defineTool({ name: 'graph_semantic_search', ... })` with the SAME execute body as `neo4jSemanticSearchTool` (delegates to FastAPI) — semantic search routing is unchanged at this layer.\n\nIn short: this is purely ADDITIVE in neo4j.ts. Every existing line keeps working. We just append new helpers and new exports.\n\n=== FILE 3: /mnt/projects/dev/pac-student-platform/agents/src/orchestrator.ts ===\n\nADD registration for the new tools alongside the existing ones. Change `import { neo4jQueryTool, neo4jSemanticSearchTool } from './tools/neo4j.js'` to ALSO import the graph tools: `import { neo4jQueryTool, neo4jSemanticSearchTool, graphQueryTool, graphSemanticSearchTool } from './tools/neo4j.js'`. Below the two existing registrations, add `toolRegistry.register(graphQueryTool)` and `toolRegistry.register(graphSemanticSearchTool)`. Keep ALL existing registrations exactly as they are — do not delete the neo4jQueryTool / neo4jSemanticSearchTool registrations. Both pairs of tools live side-by-side during the migration; agents that adopt graph_* are migrated; agents using neo4j_* keep working.\n\nVerify: tsc --noEmit across the whole agents/ project must pass (including 10 unrelated files that import getNeo4jDriver — they must keep compiling).",
+        "target_files": [
+          "/mnt/projects/dev/pac-student-platform/agents/src/config.ts",
+          "/mnt/projects/dev/pac-student-platform/agents/src/tools/neo4j.ts",
+          "/mnt/projects/dev/pac-student-platform/agents/src/orchestrator.ts"
+        ],
+        "reference_workspaces": ["sede", "contra"],
+        "reference_question": "FalkorDB Node.js client usage: FalkorDB.connect, selectGraph(name), graph.query(cypher, params), per-tenant graph naming",
+        "top_k": 10,
+        "max_tokens": 8000,
+        "verify_timeout": 120,
+        "working_dir": "/mnt/projects/dev/pac-student-platform/agents",
+        "verify_override": {
+          "kind": "tsc",
+          "command": "cd /mnt/projects/dev/pac-student-platform/agents && npx tsc --noEmit -p tsconfig.json",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [
+        {"kind": "verify_passed"}
+      ]
+    }
+  ]
+}

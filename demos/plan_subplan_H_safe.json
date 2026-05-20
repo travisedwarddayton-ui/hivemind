@@ -1,0 +1,43 @@
+{
+  "goal": "Sub-plan H-safe — cleanup that can happen NOW (pre-cutover). Delete the app/mongo.py tombstone (replaced by app/mongo_driver.py). Add FALKOR_* and MONGO_* env vars to the web/worker/agents docker-compose services so the new code can reach FalkorDB and Mongo. Neo4j stays in place until the operator runs the data migration; that final cleanup is H-cutover.",
+  "phases": [
+    {
+      "name": "delete_mongo_tombstone",
+      "template": "apply_diff_and_verify",
+      "parameters": {
+        "proposal": {
+          "files": [{
+            "path": "/mnt/projects/dev/pac-student-platform/app/mongo.py",
+            "new_content": "\"\"\"Compat shim: real Mongo client lives in app.mongo_driver after the FalkorDB migration.\n\nKept as a redirect so any stale `from app.mongo import ...` import surfaces as a clear\nerror pointing at the new module name.\n\"\"\"\n\nraise ImportError(\n    \"app.mongo is the historical (deleted-then-restored) module name. \"\n    \"Use `from app.mongo_driver import get_students_collection, get_db, get_mongo_client` instead. \"\n    \"See app/mongo_driver.py.\"\n)\n",
+            "rationale": "Replace the Neo4j-era tombstone with a forward-pointing redirect."
+          }],
+          "verify": {
+            "kind": "shell",
+            "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/mongo.py && grep -q 'mongo_driver' /mnt/projects/dev/pac-student-platform/app/mongo.py",
+            "expect": "exit 0"
+          }
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    },
+    {
+      "name": "add_falkor_mongo_env_to_compose_services",
+      "template": "propose_and_apply",
+      "parameters": {
+        "change_spec": "Edit /mnt/projects/dev/pac-student-platform/docker-compose.yml. The new code in app/ and agents/ reads FALKOR_* and MONGO_URI environment variables, but only the legacy NEO4J_* vars are currently injected. ADD env vars to the relevant services so the new layer can connect.\n\nFor every service that currently has `NEO4J_URI:` in its `environment:` block (typically `web`, `worker`, `agents`), ADD these new lines into that same `environment:` block (alongside, do not replace):\n  FALKOR_HOST: falkordb\n  FALKOR_PORT: \"6379\"\n  FALKOR_PASSWORD: \"\"\n  FALKOR_DB_PREFIX: student_\n  MONGO_URI: mongodb://mongodb:27017\n  MONGO_DB: dio\n  MONGO_STUDENTS_COLLECTION: students\n\nAlso, every service that has `depends_on:` with `neo4j` SHOULD also depend on `falkordb` and `mongodb` (condition: service_healthy for both). Add those entries to depends_on.\n\nDo NOT remove neo4j env vars or neo4j depends_on entries — they stay until the operator runs the migration script + H-cutover.\nDo NOT remove or modify any other service config.\nPreserve YAML formatting exactly.",
+        "target_files": ["/mnt/projects/dev/pac-student-platform/docker-compose.yml"],
+        "reference_workspaces": [],
+        "top_k": 0,
+        "max_tokens": 8000,
+        "verify_timeout": 30,
+        "working_dir": "/mnt/projects/dev/pac-student-platform",
+        "verify_override": {
+          "kind": "shell",
+          "command": "/mnt/projects/dev/hivemind/.venv/bin/python -c \"import yaml; d=yaml.safe_load(open('/mnt/projects/dev/pac-student-platform/docker-compose.yml')); services=d['services']; missing=[]; \\nfor name in ['web','worker','agents']:\\n    if name not in services: continue\\n    env = services[name].get('environment') or {}\\n    if isinstance(env, list): env = {e.split('=',1)[0]: e.split('=',1)[1] if '=' in e else '' for e in env}\\n    for v in ['FALKOR_HOST','MONGO_URI']:\\n        if v not in env: missing.append(f'{name}.{v}')\\nassert not missing, f'missing env vars: {missing}'\\nassert 'falkordb' in services and 'mongodb' in services and 'neo4j' in services, 'service regressed'\\nprint('FALKOR_* and MONGO_URI present on web/worker/agents; all three databases coexist')\"",
+          "expect": "exit 0"
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    }
+  ]
+}

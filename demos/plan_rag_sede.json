@@ -1,0 +1,21 @@
+{
+  "goal": "Explain how `sede` ingests and canonicalises emails, grounded in our indexed code.",
+  "phases": [
+    {
+      "name": "answer",
+      "template": "retrieve_then_answer",
+      "parameters": {
+        "question": "How does the sede project ingest emails, canonicalise them, and persist them? Walk through the flow file-by-file, naming the key modules, the data shape at each step, and any storage targets (Mongo, LanceDB, etc).",
+        "top_k": 10,
+        "tables": ["project_files", "memories"],
+        "workspaces": ["sede"],
+        "max_tokens": 900
+      },
+      "acceptance": [
+        {"kind": "non_empty", "field": "answer"},
+        {"kind": "min_length", "field": "answer", "n": 200},
+        {"kind": "min_citations", "n": 3}
+      ]
+    }
+  ]
+}

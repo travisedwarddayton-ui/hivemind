@@ -1,0 +1,24 @@
+{
+  "goal": "Sub-plan F — drop GDS. Replace gds_runner.py with a no-op stub that preserves the public API. Callers (worker.py, router.py) keep compiling but do nothing.",
+  "phases": [
+    {
+      "name": "stub_gds_runner",
+      "template": "apply_diff_and_verify",
+      "parameters": {
+        "proposal": {
+          "files": [{
+            "path": "/mnt/projects/dev/pac-student-platform/app/mining/gds_runner.py",
+            "new_content": "\"\"\"GDS (PageRank/KNN/community detection) was removed in the Neo4j -> FalkorDB migration.\n\nFalkorDB does not ship Neo4j's GDS library. The original use case (surfacing\n\"important\" contacts and topic clusters) should re-emerge as agent-driven\nscoring (CLAUDE.md: every intelligent decision is made by an LLM agent, not by\nhardcoded rules). Until that's wired, run_gds_for_student is a no-op.\n\nThe public API surface is preserved (only `run_gds_for_student` is imported\nexternally) so callers in worker.py / router.py continue to compile and run.\n\"\"\"\n\nimport logging\n\nlogger = logging.getLogger(__name__)\n\n\ndef run_gds_for_student(student_email: str) -> dict:\n    \"\"\"No-op stub. GDS was Neo4j-only; agent-driven scoring will replace it.\"\"\"\n    logger.debug(f\"gds noop for {student_email}\")\n    return {\n        \"pagerank\": {\"skipped\": True, \"reason\": \"gds-removed-in-falkordb-migration\"},\n        \"knn\": {\"skipped\": True, \"reason\": \"gds-removed-in-falkordb-migration\"},\n        \"communities\": {\"skipped\": True, \"reason\": \"gds-removed-in-falkordb-migration\"},\n    }\n",
+            "rationale": "Drop GDS; keep public API as no-op."
+          }],
+          "verify": {
+            "kind": "shell",
+            "command": "python -m py_compile /mnt/projects/dev/pac-student-platform/app/mining/gds_runner.py && grep -q 'def run_gds_for_student' /mnt/projects/dev/pac-student-platform/app/mining/gds_runner.py && ! grep -E 'GraphDatabase|neo4j|get_neo4j' /mnt/projects/dev/pac-student-platform/app/mining/gds_runner.py",
+            "expect": "exit 0"
+          }
+        }
+      },
+      "acceptance": [{"kind": "verify_passed"}]
+    }
+  ]
+}
