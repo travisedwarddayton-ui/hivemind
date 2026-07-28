@@ -15,38 +15,39 @@ Pipeline (StateGraph):
         save_offset
     END
 
-State checkpoints are persisted to SQLite so a failed node can resume on the
-next invocation with the embeddings (or whatever upstream artefact already
-exists) intact — see [[feedback-langgraph-imperative]].
+No checkpointer, by design. The graph is already crash-safe by construction:
+`upsert` is an idempotent `merge_insert("id")` and `save_offset` runs LAST, so a
+fault anywhere mid-graph leaves the offset unadvanced and the next invocation
+re-reads the same bytes and redoes the work.
+
+The previous SqliteSaver minted a FRESH thread_id every invocation, so it could
+never resume anything. All it did was serialise the full `embeddings` payload to
+disk at every node transition — which grew checkpoints.sqlite to 95 GB
+(~2.9 MB/turn, 33,039 checkpoints) and drove the page-cache thrash that got the
+GNOME session OOM-killed on 2026-07-28. Removed 2026-07-28.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import sys
 import time
-import uuid as _uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, TypedDict
 
 import lancedb
 import pyarrow as pa
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
-import voyage_embedder
+import embedder as hivemind_embedder
 
-URI = "gs://hivemind-travis-memory-eu/"
+URI = os.environ.get("HIVEMIND_URI", "/mnt/projects/Deathstar-Lakehouse/lance/Hivemind")
 TABLE = "chat_messages"
-MODEL_NAME = voyage_embedder.DEFAULT_MODEL
-EMBED_DIM = voyage_embedder.DEFAULT_DIM
 CHUNK_TOKENS = 512
 STATE_DIR = Path.home() / ".claude" / "cache" / "hivemind-chat-state"
 LOG_PATH = STATE_DIR / "ingest.log"
-CHECKPOINT_DB = STATE_DIR / "checkpoints.sqlite"
 
 
 def log(msg: str) -> None:
@@ -130,7 +131,7 @@ def ensure_table(db: lancedb.DBConnection) -> "lancedb.Table":
         pa.field("token_count", pa.int32()),
         pa.field("text", pa.string()),
         pa.field("model", pa.string()),
-        pa.field("embedding", pa.list_(pa.float32(), EMBED_DIM)),
+        pa.field("embedding", pa.list_(pa.float32(), hivemind_embedder.active_dim())),
         pa.field("created_at", pa.timestamp("us", tz="UTC")),
     ])
     return db.create_table(TABLE, schema=schema)
@@ -246,7 +247,7 @@ def node_embed(state: ChatState) -> ChatState:
     if not texts:
         return {"embeddings": []}
     t0 = time.time()
-    embedder = voyage_embedder.get()
+    embedder = hivemind_embedder.get()
     vecs = embedder.embed(texts, input_type="document")
     log(
         f"[{state['session_id']}] embed: {len(texts)} chunks in {time.time()-t0:.1f}s "
@@ -299,7 +300,7 @@ def has_chunks(state: ChatState) -> str:
 
 # ───────────────────────── graph build ─────────────────────────
 
-def build_graph(checkpointer):
+def build_graph():
     g = StateGraph(ChatState)
     g.add_node("load_state", node_load_state)
     g.add_node("tail_transcript", node_tail_transcript)
@@ -317,7 +318,7 @@ def build_graph(checkpointer):
     g.add_edge("embed", "upsert")
     g.add_edge("upsert", "save_offset")
     g.add_edge("save_offset", END)
-    return g.compile(checkpointer=checkpointer)
+    return g.compile()
 
 
 # ───────────────────────── entrypoint ─────────────────────────
@@ -340,19 +341,14 @@ def main() -> int:
         return 0
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(CHECKPOINT_DB), check_same_thread=False)
-    checkpointer = SqliteSaver(conn)
-    # New thread per invocation: we use the offset file for incrementality;
-    # the checkpoint thread is for resuming a single run mid-graph after a fault.
-    thread_id = f"chat:{session_id}:{_uuid.uuid4().hex[:8]}"
-    graph = build_graph(checkpointer)
+    graph = build_graph()
 
     initial: ChatState = {
         "session_id": session_id,
         "transcript_path": transcript_path,
         "cwd": payload.get("cwd", ""),
     }
-    final = graph.invoke(initial, config={"configurable": {"thread_id": thread_id}})
+    final = graph.invoke(initial)
     log(f"[{session_id}] final status={final.get('status')} rows={final.get('rows_written', 0)}")
     return 0
 

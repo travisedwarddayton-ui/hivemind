@@ -36,7 +36,7 @@ from langgraph.graph import END, START, StateGraph
 
 import voyage_embedder
 
-URI = "gs://hivemind-travis-memory-eu/"
+URI = os.environ.get("HIVEMIND_URI", "/mnt/projects/Deathstar-Lakehouse/lance/Hivemind")
 STATE_DIR = Path.home() / ".claude" / "cache" / "hivemind-reembed"
 LOG_PATH = STATE_DIR / "reembed.log"
 CHECKPOINT_DB = STATE_DIR / "checkpoints.sqlite"

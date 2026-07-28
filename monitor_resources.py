@@ -27,7 +27,6 @@ import json
 import os
 import signal
 import socket
-import sqlite3
 import sys
 import time
 import uuid as _uuid
@@ -39,15 +38,20 @@ import lancedb
 import psutil
 import pyarrow as pa
 import pynvml
-from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
-URI = "gs://hivemind-travis-memory-eu/"
+URI = os.environ.get("HIVEMIND_URI", "/mnt/projects/Deathstar-Lakehouse/lance/Hivemind")
 TABLE = "system_metrics"
 STATE_DIR = Path.home() / ".claude" / "cache" / "hivemind-monitor"
 LOG_PATH = STATE_DIR / "monitor.log"
-CHECKPOINT_DB = STATE_DIR / "checkpoints.sqlite"
 HOST = socket.gethostname()
+
+# Hard cap on un-flushed samples held in memory. If the durable store (GCS) is
+# unreachable, we drop the oldest samples rather than buffering without bound —
+# a stuck flush must never be able to grow state without limit again.
+# 720 samples ≈ 1h at the default 5s interval.
+MAX_BUFFER = 720
 
 _running = True
 
@@ -303,6 +307,10 @@ def node_sample(state: MonitorState) -> MonitorState:
     sample = sample_once(state.get("interval_s", 5.0))
     buf = list(state.get("buffer", []))
     buf.append(sample)
+    if len(buf) > MAX_BUFFER:
+        dropped = len(buf) - MAX_BUFFER
+        buf = buf[-MAX_BUFFER:]
+        log(f"buffer over {MAX_BUFFER}; dropped {dropped} oldest un-flushed sample(s)")
     return {
         "buffer": buf,
         "samples_taken_total": state.get("samples_taken_total", 0) + 1,
@@ -325,9 +333,16 @@ def node_flush(state: MonitorState) -> MonitorState:
     buf = state.get("buffer") or []
     if not buf:
         return {"last_flush_ts": time.time()}
-    db = lancedb.connect(URI)
-    table = ensure_table(db)
-    table.add(buf)
+    try:
+        db = lancedb.connect(URI)
+        table = ensure_table(db)
+        table.add(buf)
+    except Exception as e:
+        # Durable store unreachable (e.g. GCS billing/network). Keep the buffer
+        # for a later retry — it is bounded by MAX_BUFFER in node_sample — and
+        # back off so a persistent outage can't busy-loop or grow state.
+        log(f"flush failed, holding {len(buf)} sample(s): {type(e).__name__}: {e}")
+        return {"last_flush_ts": time.time()}
     log(f"flushed {len(buf)} samples (total written={state.get('rows_written_total', 0) + len(buf)})")
     return {
         "buffer": [],
@@ -371,8 +386,11 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(CHECKPOINT_DB), check_same_thread=False)
-    checkpointer = SqliteSaver(conn)
+    # In-memory checkpointer: carries the un-flushed buffer across ticks within
+    # the process, writes NOTHING to disk. Replaces the SqliteSaver that grew an
+    # unbounded checkpoints.sqlite (66 GB twice in one day). Losing <30s of
+    # un-flushed samples on restart is acceptable; the durable store is GCS.
+    checkpointer = MemorySaver()
     graph = build_graph(checkpointer)
     thread_id = f"monitor:{HOST}"
     cfg = {"configurable": {"thread_id": thread_id}}

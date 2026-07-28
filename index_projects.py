@@ -34,12 +34,10 @@ import pyarrow as pa
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
-import voyage_embedder
+import embedder as hivemind_embedder
 
-URI = "gs://hivemind-travis-memory-eu/"
+URI = os.environ.get("HIVEMIND_URI", "/mnt/projects/Deathstar-Lakehouse/lance/Hivemind")
 TABLE = "project_files"
-MODEL_NAME = voyage_embedder.DEFAULT_MODEL
-EMBED_DIM = voyage_embedder.DEFAULT_DIM
 CHUNK_TOKENS = 1024
 PROJECTS_ROOT = Path("/mnt/projects/dev")
 STATE_DIR = Path.home() / ".claude" / "cache" / "hivemind-index-state"
@@ -165,7 +163,7 @@ def ensure_table(db: lancedb.DBConnection) -> "lancedb.Table":
         pa.field("content_sha256", pa.string()),
         pa.field("text", pa.string()),
         pa.field("model", pa.string()),
-        pa.field("embedding", pa.list_(pa.float32(), EMBED_DIM)),
+        pa.field("embedding", pa.list_(pa.float32(), hivemind_embedder.active_dim())),
         pa.field("created_at", pa.timestamp("us", tz="UTC")),
         pa.field("updated_at", pa.timestamp("us", tz="UTC")),
     ])
@@ -206,7 +204,7 @@ class IndexState(TypedDict, total=False):
 
 
 def _embedder():
-    return voyage_embedder.get()
+    return hivemind_embedder.get()
 
 
 # ───────────────────────── nodes ─────────────────────────
@@ -319,7 +317,7 @@ def node_scan(state: IndexState) -> IndexState:
                 "file_mtime": mtime,
                 "content_sha256": sha,
                 "text": ctext,
-                "model": MODEL_NAME,
+                "model": hivemind_embedder.active_model(),
                 "created_at": now,
                 "updated_at": now,
             })

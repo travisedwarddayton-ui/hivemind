@@ -1,8 +1,10 @@
 """Verify LanceDB can open the hive-mind store on GCS via ADC."""
 
+import os
+
 import lancedb
 
-URI = "gs://hivemind-travis-memory-eu/"
+URI = os.environ.get("HIVEMIND_URI", "/mnt/projects/Deathstar-Lakehouse/lance/Hivemind")
 
 
 def main() -> None:

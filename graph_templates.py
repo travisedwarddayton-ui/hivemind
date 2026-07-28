@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import re
 import subprocess
 import time
@@ -33,7 +34,7 @@ import lancedb
 import qwen_client
 import voyage_embedder
 
-URI = "gs://hivemind-travis-memory-eu/"
+URI = os.environ.get("HIVEMIND_URI", "/mnt/projects/Deathstar-Lakehouse/lance/Hivemind")
 DEFAULT_TABLES = ["project_files", "memories"]
 
 

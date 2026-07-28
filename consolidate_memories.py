@@ -39,7 +39,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from sentence_transformers import SentenceTransformer
 
-URI = "gs://hivemind-travis-memory-eu/"
+URI = os.environ.get("HIVEMIND_URI", "/mnt/projects/Deathstar-Lakehouse/lance/Hivemind")
 TARGET_TABLE = "memories"           # final canonical name
 STAGE_TABLE = "memories_4096"       # built first, swapped in later
 MODEL_NAME = "Qwen/Qwen3-Embedding-8B"
